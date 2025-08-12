@@ -41,6 +41,9 @@ import org.apache.doris.flink.sink.writer.serializer.DorisRecordSerializer;
 import org.apache.doris.flink.sink.writer.serializer.JsonDebeziumSchemaSerializer;
 import org.apache.doris.flink.table.DorisConfigOptions;
 import org.apache.doris.flink.tools.cdc.converter.TableNameConverter;
+import org.apache.doris.flink.tools.cdc.custom.RuleParser;
+import org.apache.doris.flink.tools.cdc.custom.function.EncryptionMapFunction;
+import org.apache.doris.flink.tools.cdc.custom.options.EncryptionOptions;
 import org.apache.doris.flink.tools.cdc.oracle.OracleDatabaseSync;
 import org.apache.doris.flink.tools.cdc.utils.DorisTableUtil;
 import org.slf4j.Logger;
@@ -167,11 +170,23 @@ public abstract class DatabaseSync {
         LOG.info("table mapping: {}", tableMapping);
         config.setString(TABLE_NAME_OPTIONS, getSyncTableList(syncTables));
         DataStreamSource<String> streamSource = buildCdcSource(env);
+        // 增加数据加密脱敏逻辑 20250806 zhangjie
+        DataStream<String> dataStream = streamSource;
+        Boolean encryption = config.get(EncryptionOptions.ENCRYPTION);
+        if (encryption) {
+            final Map<String, Map<String, RuleParser.Rule>> tableRuleConfigMap =
+                    RuleParser.parserTableRules(config);
+            final Map<String, String> tableAlgorithmConfigMap =
+                    RuleParser.parserTableDecryptAlgorithmRules(config);
+            dataStream =
+                    dataStream.map(
+                            new EncryptionMapFunction(tableRuleConfigMap, tableAlgorithmConfigMap));
+        }
         if (singleSink) {
-            streamSource.sinkTo(buildDorisSink());
+            dataStream.sinkTo(buildDorisSink());
         } else {
             SingleOutputStreamOperator<Void> parsedStream =
-                    streamSource.process(buildProcessFunction());
+                    dataStream.process(buildProcessFunction());
             for (Tuple2<String, String> dbTbl : dorisTables) {
                 OutputTag<String> recordOutputTag =
                         ParsingProcessFunction.createRecordOutputTag(dbTbl.f0, dbTbl.f1);
